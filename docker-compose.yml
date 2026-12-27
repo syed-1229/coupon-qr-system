@@ -1,0 +1,125 @@
+version: '3.9'
+
+services:
+  # ─── MongoDB ─────────────────────────────────────────────────────────────
+  mongodb:
+    image: mongo:7.0
+    container_name: coupon_mongodb
+    restart: unless-stopped
+    ports:
+      - '27017:27017'
+    environment:
+      MONGO_INITDB_DATABASE: coupon_qr_db
+    volumes:
+      - mongodb_data:/data/db
+    networks:
+      - coupon_network
+    healthcheck:
+      test: ['CMD', 'mongosh', '--eval', "db.adminCommand('ping')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ─── Redis ───────────────────────────────────────────────────────────────
+  redis:
+    image: redis:7-alpine
+    container_name: coupon_redis
+    restart: unless-stopped
+    ports:
+      - '6379:6379'
+    volumes:
+      - redis_data:/data
+    networks:
+      - coupon_network
+    command: redis-server --appendonly yes
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  # ─── Backend API ─────────────────────────────────────────────────────────
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: coupon_backend
+    restart: unless-stopped
+    ports:
+      - '5000:5000'
+    environment:
+      NODE_ENV: production
+      PORT: 5000
+      MONGO_URI: mongodb://mongodb:27017/coupon_qr_db
+      JWT_SECRET: ${JWT_SECRET:-change-me-jwt-secret}
+      JWT_EXPIRES_IN: 7d
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      QR_BASE_URL: ${QR_BASE_URL:-http://localhost:5000/api/verify}
+      QR_STORAGE_PATH: /app/uploads/qrcodes
+      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:3000}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@example.com}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-change-me-admin-password}
+      RATE_LIMIT_MAX: 200
+      QUEUE_CONCURRENCY: 5
+    depends_on:
+      mongodb:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - qr_uploads:/app/uploads
+      - backend_logs:/app/logs
+    networks:
+      - coupon_network
+
+  # ─── QR Generation Worker ────────────────────────────────────────────────
+  worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: coupon_worker
+    restart: unless-stopped
+    command: node dist/jobs/qrGeneration.job.js
+    environment:
+      NODE_ENV: production
+      MONGO_URI: mongodb://mongodb:27017/coupon_qr_db
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      QR_BASE_URL: ${QR_BASE_URL:-http://localhost:5000/api/verify}
+      QR_STORAGE_PATH: /app/uploads/qrcodes
+      QUEUE_CONCURRENCY: 5
+    depends_on:
+      - backend
+      - mongodb
+      - redis
+    volumes:
+      - qr_uploads:/app/uploads
+    networks:
+      - coupon_network
+
+  # ─── Frontend ────────────────────────────────────────────────────────────
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        VITE_API_URL: ${VITE_API_URL:-http://localhost:5000/api}
+    container_name: coupon_frontend
+    restart: unless-stopped
+    ports:
+      - '3000:80'
+    depends_on:
+      - backend
+    networks:
+      - coupon_network
+
+volumes:
+  mongodb_data:
+  redis_data:
+  qr_uploads:
+  backend_logs:
+
+networks:
+  coupon_network:
+    driver: bridge
